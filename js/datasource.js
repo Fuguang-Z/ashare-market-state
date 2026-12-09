@@ -670,18 +670,26 @@ export function parseStockKline(raw, sym, { fetchedAt = new Date().toISOString()
 }
 
 /** 同花顺涨停池一页：只取代码、名称、连板标签与题材原文。 */
-export function parseTHSLimitThemes(raw, requestedDate, { fetchedAt = new Date().toISOString() } = {}) {
-  assert(raw && Number(raw.status_code) === 0 && raw.data && Array.isArray(raw.data.info), '同花顺涨停池结构或业务状态无效');
+export function parseTHSLimitThemes(raw, requestedDate, { fetchedAt = new Date().toISOString(), page = 1 } = {}) {
+  assert(raw && (raw.status_code === 0 || raw.status_code === '0') && raw.data && Array.isArray(raw.data.info), '同花顺涨停池结构或业务状态无效');
   assert(dateISO(raw.data.date) === dateISO(requestedDate), '同花顺涨停池请求日期不符');
   const total = integer(raw.data.page?.total, '同花顺涨停池总数');
   const rows = raw.data.info.map(row => {
+    assert(row && /^\d{6}$/.test(String(row.code)) && typeof row.name === 'string' && row.name.trim(), '同花顺涨停池证券记录无效');
     const label = String(row.high_days ?? ''), m = /^(\d+)天\1板$/.exec(label);
     return { code: String(row.code ?? ''), name: String(row.name ?? ''), reasonText: row.reason_type == null ? null : String(row.reason_type),
       limitLabel: label || null, consecutive: label === '首板' ? 1 : m ? Number(m[1]) : null };
   });
-  const up = raw.data.limit_up_count?.today ?? {}, dn = raw.data.limit_down_count?.today ?? {};
-  const counts = { up: Number.isFinite(Number(up.num)) ? Number(up.num) : null, down: Number.isFinite(Number(dn.num)) ? Number(dn.num) : null,
-    broken: Number.isFinite(Number(up.open_num)) ? Number(up.open_num) : null, tradeStatus: raw.data.trade_status?.id ?? null };
+  let counts = null;
+  if (page === 1) {
+    const up = raw.data.limit_up_count?.today, dn = raw.data.limit_down_count?.today;
+    function count(value, name) {
+      assert(typeof value === 'number' || (typeof value === 'string' && /^[0-9]+$/.test(value)), name + '缺失或格式无效');
+      return integer(value, name);
+    }
+    counts = { up: count(up?.num, '涨停数'), down: count(dn?.num, '跌停数'), broken: count(up?.open_num, '炸板数'),
+      tradeStatus: raw.data.trade_status?.id ?? null };
+  }
   return { ok: true, rows, total, counts, fetchedAt };
 }
 
@@ -1415,12 +1423,14 @@ export function createDataSource({ transport = null, calendar = OFFICIAL_CALENDA
       for (let page = 1; page <= 3 && (total === null || rows.length < total); page++) {
         const r = await cached(`ths-themes:${day}:${page}`, 60000, () => fallback([{ id: 'ths:limit-up-pool', kind: 'cors-json', url: url('https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool', {
           page, limit: 200, date: day.replaceAll('-', ''), field: '199112,10,9001,330329,133971,1968584', order_field: 330329, order_type: 0, filter: 'HS,GEM2STAR' }) }],
-          (raw, spec, at) => parseTHSLimitThemes(raw, day, { fetchedAt: at })));
+          (raw, spec, at) => parseTHSLimitThemes(raw, day, { fetchedAt: at, page })));
         if (!r.ok) { if (!rows.length) return r; break; }
+        assert(total === null || r.total === total, '涨停池分页总数发生变化');
         total = r.total; rows.push(...r.rows); if (page === 1) counts = r.counts;
         if (!r.rows.length) break;
       }
-      return { ok: true, date: day, rows, count: rows.length, total, counts, partial: total !== null && rows.length < total, ...metadata('ths:limit-up-pool', fetched(), { sourceDate: day, sourceTimeTrust: 'source-pool-date' }) };
+      assert(rows.length <= total && new Set(rows.map(row => row.code)).size === rows.length, '涨停池分页超量或证券重复');
+      return { ok: true, date: day, rows, count: rows.length, total, counts, partial: rows.length < total, ...metadata('ths:limit-up-pool', fetched(), { sourceDate: day, sourceTimeTrust: 'source-pool-date' }) };
     });
   }
 

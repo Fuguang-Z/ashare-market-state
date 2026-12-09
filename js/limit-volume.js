@@ -1,7 +1,6 @@
 /**
  * 极限量池（个股层，2026-11-10 新增）：读取 data/limit_volume.json，给机会判定提供一个「量能是否放到历史极值」的观察项。
  *
- * 口径来自淘股吧帖内公式（zarili 2026-11-10 第 4934 楼）：
  *   非次新:=BARSCOUNT(C)>最小上市日;
  *   三日极限量:=MA(V,3)>三日放量倍数*MA(V,BARSCOUNT(CLOSE));
  *   三日日均成交额:=MA(AMOUNT,3)>最小成交额千万*10000000;
@@ -21,16 +20,16 @@ export const LV_RULE = Object.freeze({
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
 /** 归一化一只票：只保留页面要显示的字段 */
-function stock(s) {
+function stock(s, verified) {
   return {
     code: String(s.code ?? ''),
     name: String(s.name ?? ''),
     fam: s.fam ? String(s.fam) : '未归类',
     board: s.board ? String(s.board) : '',
     p1: isNum(s.p1) ? s.p1 : null,
-    amt3d: isNum(s.amt3dWan) ? s.amt3dWan : null,      // 3 日均额（万元）
+    amt3d: verified && isNum(s.amt3dWan) ? s.amt3dWan : null,      // 3 日均额（万元）
     volRatio: isNum(s.volRatio) ? s.volRatio : null,   // 3 日均量 ÷ 上市以来均量
-    limitUp: s.limitUp === true,
+    limitUp: verified && typeof s.limitUp === 'boolean' ? s.limitUp : null,
   };
 }
 
@@ -50,8 +49,9 @@ export function readLimitVolume(raw, today = null) {
       read: '未导入当日选股结果（按 docs/极限量选股_同花顺公式.md 导出后运行 tools/limit_volume.py）',
     };
   }
-  const stocks = raw.stocks.map(stock).filter(s => s.name);
-  const count = isNum(raw.count) ? raw.count : stocks.length;
+  const stocks = raw.stocks.filter(s => s && typeof s.name === 'string' && s.name.trim())
+    .map(s => stock(s, raw.schemaVersion === 2));
+  const count = stocks.length;
   const tally = new Map();
   for (const s of stocks) tally.set(s.fam, (tally.get(s.fam) ?? 0) + 1);
   const families = [...tally.entries()].map(([name, n]) => ({ name, count: n })).sort((a, b) => b.count - a.count);

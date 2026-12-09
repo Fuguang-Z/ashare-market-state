@@ -2,12 +2,12 @@
  * 页面调度：每分钟一轮（上一轮未结束则跳过），取实时数据 → 拼接到历史 → 状态机试算 → 渲染 → 网页内提醒。
  * 原则：数据缺失就显示「未知」，不把缺失当成震荡，也不触发提醒。
  */
-import ds, { OVERSEAS } from './datasource.js?v=20261117-mobile041';
+import ds, { OVERSEAS } from './datasource.js?v=20261206';
 import { replay, wilderRSI, FAMILIES, GATE_BOARDS, PARAMS, PREFERENCE_EXCLUDED, alertLevelAt, alertKey, themeTop } from './engine.js?v=20261117-mobile041';
 import { cycleReplay, cycleSegments, cyclePosition, emoAlertEvents, CYCLE_PARAMS, FAMILY_LABEL, labelBoard, splitThemes } from './cycle.js?v=20261117-mobile041';
-import { decodePools, decodeKline, featFromRows } from './seedpools.js?v=20261117-mobile041';
+import { decodePools, decodeKline, featFromRows, readBackfill, completeLimitCounts } from './seedpools.js?v=20261206';
 import { indexStage, positionOf, RULE_TEXT } from './position.js?v=20261117-mobile041';
-import { readLimitVolume, lvChip } from './limit-volume.js?v=20261117-mobile041';
+import { readLimitVolume, lvChip } from './limit-volume.js?v=20261206';
 
 const TICK_MS = 60000;
 const BOARDS_PER_TICK = 12;   // 同花顺板块实时：每轮 12 个（数据层同花顺请求间隔约 3 秒，约 36 秒；约 4 分钟轮完一圈，门槛指数排最前）
@@ -79,7 +79,7 @@ function buildHistory() {
       amt[i] = a[date].amount + b[date].amount; c985[i] = c[date].close;
       if (date > seed.through) {
         const lim = S.extra?.limits?.[date];
-        if (lim) { for (const k of Object.keys(limits)) limits[k][i] = isNum(lim[k]) ? lim[k] : null; themeName[i] = lim.themeName ?? null; }
+        if (completeLimitCounts(lim)) { for (const k of Object.keys(limits)) limits[k][i] = isNum(lim[k]) ? lim[k] : null; themeName[i] = lim.themeName ?? null; }
         for (const [code, bd] of Object.entries(boards)) { const v = S.extra?.boards?.[code]?.[date]; bd.close[i] = isNum(v) ? v : null; }
       }
     }
@@ -397,10 +397,10 @@ async function backfillRound() {
     }
   }
   // 涨跌停与涨停池：同花顺一次请求（每轮一个交易日）
-  const d = miss.find(x => !ex.limits[x] || !ex.pools?.[x]);
+  const d = miss.find(x => !completeLimitCounts(ex.limits[x]) || !Array.isArray(ex.pools?.[x]));
   if (d) {
     const th = await ds.getTHSLimitThemes(d);
-    if (th.ok && !th.partial && th.counts && isNum(th.counts.up)) {
+    if (th.ok && !th.partial && completeLimitCounts(th.counts)) {
       const lbc = th.rows.map(r => r.consecutive).filter(isNum), tt = themeTop(th.rows.map(r => r.reasonText));
       ex.pools[d] = th.rows.map(r => [r.code, r.name, r.reasonText]);
       ex.limits[d] = { up: th.counts.up, down: th.counts.down, broken: th.counts.broken, height: lbc.length ? Math.max(...lbc) : 0, lad3: lbc.filter(v => v >= 3).length, theme: tt.count, themeName: tt.name };
@@ -415,7 +415,7 @@ async function backfillRound() {
 function updateBackfill() {
   const miss = missingDates(), ex = S.extra;
   const boardsDone = ALL_BOARDS.filter(c => miss.every(d => isNum(ex.boards[c]?.[d]))).length;
-  const limitsDone = miss.filter(d => ex.limits[d] && ex.pools?.[d]).length;
+  const limitsDone = miss.filter(d => completeLimitCounts(ex.limits[d]) && Array.isArray(ex.pools?.[d])).length;
   S.backfill = { missing: miss, boardsDone, limitsDone, complete: !miss.length || (boardsDone === ALL_BOARDS.length && limitsDone === miss.length), tooOld: miss.length > 55 };
 }
 
@@ -423,8 +423,7 @@ async function warmup() {
   if (!S.seed) S.seed = await staticJSON('market_seed.json');
   if (!S.timeline) S.timeline = await staticJSON('regime_timeline.json').catch(() => null);
   if (!S.seedPools) { S.seedPools = decodePools(S.seed.limitPools); S.seedK = decodeKline(S.seed.cycleKline, S.seed.dates); }
-  if (!S.extra) S.extra = load('extra', { boards: {}, limits: {} });
-  if (!S.extra.pools) S.extra.pools = {};
+  if (!S.extra) S.extra = readBackfill(load('extra', null));
   if (!S.boardK) S.boardK = load('boardK', null);
   if (!S.overseas) S.overseas = load('overseasK', null);
   // 首屏提速（2026-10-28）：日 K 与实时行情要等东财超时、腾讯 3 秒间隔，约 20 多秒；先用种子（截至上一交易日收盘）出一版判定，
